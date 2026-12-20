@@ -216,6 +216,13 @@ static func prop(name: String) -> ShaderMaterial:
 			m.set_shader_parameter("rough", 0.38)
 			m.set_shader_parameter("snow", 0.0)
 			m.set_shader_parameter("bump", 0.0)
+		"gunpoly":
+			m.set_shader_parameter("base_col", Color(0.075, 0.078, 0.085))
+			m.set_shader_parameter("col2", Color(0.035, 0.036, 0.04))
+			m.set_shader_parameter("uv_scale", Vector2(6.0, 6.0))
+			m.set_shader_parameter("rough", 0.62)
+			m.set_shader_parameter("snow", 0.0)
+			m.set_shader_parameter("bump", 0.0)
 		"gunwood":
 			m.set_shader_parameter("base_col", Color(0.30, 0.17, 0.09))
 			m.set_shader_parameter("col2", Color(0.12, 0.06, 0.03))

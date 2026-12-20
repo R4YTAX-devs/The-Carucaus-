@@ -10,6 +10,7 @@ const S_WON := 4
 var font: Font
 var state := S_LOADING
 var ammo := 0
+var mag := 0
 var wood := 0
 var stash := 0
 var fuel := 100.0
@@ -53,7 +54,8 @@ func _process(delta: float) -> void:
 	buttons = {
 		"act": [Vector2(sx - 150, sy - 170), 78.0],
 		"use": [Vector2(sx - 335, sy - 105), 56.0],
-		"swap": [Vector2(sx - 108, sy - 350), 48.0]}
+		"swap": [Vector2(sx - 108, sy - 350), 48.0],
+		"reload": [Vector2(sx - 300, sy - 255), 52.0]}
 	quality_rect = Rect2(40, sy - 104, 330, 62)
 	redraw_t += delta
 	if redraw_t >= 0.032:  # ~30 fps is plenty for the HUD and saves a lot of text drawing
@@ -120,15 +122,14 @@ func _draw() -> void:
 	_bar(Vector2(x0, y0), 250, health / 100.0, Color(0.72, 0.1, 0.1), "HEALTH", "%d" % int(health))
 	_bar(Vector2(x0, y0 + 40), 250, warmth / 100.0, Color(0.35, 0.62, 0.95) if warmth > 25.0 else Color(0.55, 0.8, 1.0), "WARMTH", "%d%%" % int(warmth))
 	_bar(Vector2(x0, y0 + 80), 250, fuel / 100.0, Color(0.95, 0.5, 0.12), "FIRE", "%d%%" % int(fuel))
-	var gun_txt := "RIFLE" if slot == 0 else "AXE"
-	_txt("AMMO %d" % ammo, Vector2(x0, y0 + 126), 24, Color(1, 0.88, 0.6, 0.95) if ammo > 0 else Color(0.9, 0.35, 0.3, 0.95))
-	_txt("WOOD %d" % wood, Vector2(x0 + 140, y0 + 126), 24, Color(0.9, 0.93, 1.0, 0.95))
-	_txt("STORED %d" % stash, Vector2(x0 + 262, y0 + 126), 24, Color(0.9, 0.93, 1.0, 0.95))
-	_txt("[%s]" % gun_txt, Vector2(x0 + 410, y0 + 126), 22, Color(0.7, 0.78, 0.9, 0.9))
+	var gun_txt := "PISTOL" if slot == 0 else "AXE"
+	_txt("AMMO %d / %d" % [mag, ammo], Vector2(x0, y0 + 126), 24, Color(1, 0.88, 0.6, 0.95) if mag > 0 else Color(0.9, 0.35, 0.3, 0.95))
+	_txt("WOOD %d" % wood, Vector2(x0 + 200, y0 + 126), 24, Color(0.9, 0.93, 1.0, 0.95))
+	_txt("STORED %d" % stash, Vector2(x0 + 320, y0 + 126), 24, Color(0.9, 0.93, 1.0, 0.95))
+	_txt("[%s]" % gun_txt, Vector2(x0 + 470, y0 + 126), 22, Color(0.7, 0.78, 0.9, 0.9))
 	# --- dawn timer
 	var tl := maxf(time_left, 0.0)
 	_txt("DAWN IN %d:%02d" % [int(tl) / 60, int(tl) % 60], Vector2(vs.x - 330, 62), 24, Color(0.92, 0.82, 0.62, 0.9), HORIZONTAL_ALIGNMENT_RIGHT, 300.0)
-	_txt("KILLS %d" % kills, Vector2(vs.x - 330, 92), 20, Color(0.7, 0.75, 0.85, 0.8), HORIZONTAL_ALIGNMENT_RIGHT, 300.0)
 	# --- crosshair
 	var cc := vs * 0.5
 	draw_circle(cc, 2.2, Color(1, 1, 1, 0.8))
@@ -143,6 +144,8 @@ func _draw() -> void:
 		_button("act", "SHOOT" if slot == 0 else "CHOP")
 		_button("use", "USE")
 		_button("swap", "SWAP")
+		if slot == 0:
+			_button("reload", "RELOAD")
 		if joy_vis:
 			draw_circle(joy_base, 80.0, Color(1, 1, 1, 0.1))
 			draw_arc(joy_base, 80.0, 0.0, TAU, 40, Color(1, 1, 1, 0.3), 2.0, true)
@@ -157,7 +160,7 @@ func _draw() -> void:
 	elif state == S_WON:
 		draw_rect(Rect2(Vector2.ZERO, vs), Color(0.05, 0.03, 0.0, overlay_a * 0.5))
 		_spaced("DAWN BREAKS", Vector2(vs.x * 0.5, vs.y * 0.44), 92, Color(1.0, 0.86, 0.6, overlay_a), 16.0, 7, Color(0.1, 0.04, 0.0, overlay_a))
-		_txt("You survived the night.   Kills: %d" % kills, Vector2(vs.x * 0.5 - 400, vs.y * 0.55), 28, Color(0.95, 0.9, 0.82, overlay_a), HORIZONTAL_ALIGNMENT_CENTER, 800.0)
+		_txt("You survived the night.", Vector2(vs.x * 0.5 - 400, vs.y * 0.55), 28, Color(0.95, 0.9, 0.82, overlay_a), HORIZONTAL_ALIGNMENT_CENTER, 800.0)
 		if overlay_a > 0.95:
 			_txt("TAP TO PLAY AGAIN", Vector2(vs.x * 0.5 - 300, vs.y * 0.68), 28, Color(1, 0.95, 0.85, 0.5 + 0.4 * sin(title_t * 3.0)), HORIZONTAL_ALIGNMENT_CENTER, 600.0)
 

@@ -8,7 +8,6 @@ const SFX = preload("res://sfx.gd")
 const WORLD = preload("res://world.gd")
 const HUD = preload("res://hud.gd")
 const VM = preload("res://viewmodel.gd")
-const CREATURE = preload("res://creature.gd")
 
 const DAWN_TIME := 600.0
 const PLAYER_START := Vector3(0, 0.1, -1.0)
@@ -52,6 +51,18 @@ var fuel := 100.0
 var warmth := 100.0
 var health := 100.0
 var slot := 0
+const MAG_SIZE := 10
+const GUN_POS := Vector3(0.05, -0.17, -0.4)
+var mag := 10
+var reloading := false
+var gun_ap: AnimationPlayer
+var gun_seg_end := -1.0
+const GUN_MODEL_SCALE := 0.0085
+# segments of the single 'allanims' clip in assets/pistol.glb (seconds)
+const GA_FIRE := Vector2(0.0, 0.45)
+const GA_IDLE := 0.6
+const GA_LOCKED := 0.85  # slide locked back, gun empty
+const GA_RELOAD := Vector2(0.75, 2.75)
 var kills := 0
 var t_play := 0.0
 var t_all := 0.0
@@ -93,7 +104,7 @@ var last_step := 0
 var sway := Vector2.ZERO  # weapon lag when turning
 
 # render scale (adapts to the phone so it keeps a steady frame rate)
-const RES_TARGET_H := [504.0, 612.0, 756.0]
+const RES_TARGET_H := [800.0, 990.0, 1080.0]
 var res_max := 0.6
 var res_min := 0.4
 var res_cur := 0.6
@@ -128,7 +139,6 @@ func _ready() -> void:
 	add_child(world)
 	world.progress.connect(func(t: String) -> void: hud.loading_text = t)
 	world.setup(quality)
-	CREATURE.warm()
 	await world.build_all()
 	hud.loading_text = "Dressing for the cold"
 	await get_tree().process_frame
@@ -155,7 +165,7 @@ func _apply_render_settings() -> void:
 	if win_h < 200.0:
 		win_h = 1080.0
 	res_max = clampf(RES_TARGET_H[quality] / win_h, 0.4, 1.0)
-	res_min = clampf(res_max * 0.68, 0.36, res_max)
+	res_min = clampf(res_max * 0.84, 0.6, res_max)
 	res_cur = res_max
 	vp.scaling_3d_scale = res_cur
 	vp.msaa_3d = Viewport.MSAA_DISABLED
@@ -202,15 +212,10 @@ func _warm_up() -> void:
 		p.position = player.global_position + fwd * (2.0 + i) + Vector3(0, 0.1, 0)
 		p.rotation = Vector3(-PI * 0.5, 0, 0)
 		p.visible = true
-	var c := CREATURE.new()
-	c.game = self
-	c.position = player.global_position + fwd * 5.0
-	add_child(c)
 	_puff(player.global_position + fwd * 3.0 + Vector3(0, 1.2, 0), true)
 	_puff(player.global_position + fwd * 3.5 + Vector3(0, 1.2, 0), false)
 	for i in 4:
 		await get_tree().process_frame
-	c.queue_free()
 	for p in prints:
 		(p as MeshInstance3D).visible = false
 	muzzle_flash.visible = false
@@ -276,8 +281,19 @@ func _make_player() -> void:
 	add_child(player)
 	rig = Node3D.new()
 	cam.add_child(rig)
-	gun = VM.make_rifle()
-	gun.position = Vector3(0.24, -0.24, -0.4)
+	gun = Node3D.new()
+	gun.position = GUN_POS
+	var gm: Node3D = (load("res://assets/pistol.glb") as PackedScene).instantiate()
+	gm.scale = Vector3.ONE * GUN_MODEL_SCALE
+	gm.rotation.y = PI  # the model faces +Z, the game looks down -Z
+	gun.add_child(gm)
+	for mi in gm.find_children("*", "MeshInstance3D", true, false):
+		var g3 := mi as GeometryInstance3D
+		g3.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		g3.extra_cull_margin = 4000.0  # skinned mesh is in model units; never cull the viewmodel
+	gun_ap = gm.find_children("*", "AnimationPlayer", true, false)[0]
+	gun_ap.play("allanims")
+	_gun_pose(GA_IDLE)
 	rig.add_child(gun)
 	axe = VM.make_axe()
 	axe.position = Vector3(0.3, -0.3, -0.5)
@@ -285,14 +301,14 @@ func _make_player() -> void:
 	axe.visible = false
 	rig.add_child(axe)
 	muzzle_light = OmniLight3D.new()
-	muzzle_light.position = Vector3(0, 0.02, -0.75)
+	muzzle_light.position = Vector3(0, 0.07, -0.24)
 	muzzle_light.light_color = Color(1, 0.7, 0.35)
 	muzzle_light.light_energy = 0.0
-	muzzle_light.omni_range = 18.0
+	muzzle_light.omni_range = 14.0
 	gun.add_child(muzzle_light)
 	muzzle_flash = MeshInstance3D.new()
 	var q := QuadMesh.new()
-	q.size = Vector2(0.45, 0.45)
+	q.size = Vector2(0.22, 0.22)
 	var fm := StandardMaterial3D.new()
 	fm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	fm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -303,7 +319,7 @@ func _make_player() -> void:
 	fm.disable_fog = true
 	q.material = fm
 	muzzle_flash.mesh = q
-	muzzle_flash.position = Vector3(0, 0.02, -0.72)
+	muzzle_flash.position = Vector3(0, 0.065, -0.21)
 	muzzle_flash.visible = false
 	muzzle_flash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	gun.add_child(muzzle_flash)
@@ -443,6 +459,9 @@ func _start_game(debug := false) -> void:
 
 func _begin_play() -> void:
 	ammo = 0
+	mag = MAG_SIZE
+	reloading = false
+	_gun_pose(GA_IDLE)
 	wood = 0
 	stash = 2
 	crate_ammo = 36
@@ -471,7 +490,7 @@ func _begin_play() -> void:
 	state = HUD.S_PLAY
 	hud.state = HUD.S_PLAY
 	hud.overlay_a = 0.0
-	_say("Take the ammo from the crate. The fire will not last.")
+	_say("Take spare ammo from the crate. The fire will not last.")
 	if args_cam != "":
 		var f := args_cam.split(",")
 		player.position = Vector3(float(f[0]), float(f[1]) - 1.6, float(f[2]))
@@ -481,8 +500,6 @@ func _begin_play() -> void:
 		ammo = 12
 	if args_time >= 0.0:
 		t_play = args_time
-	for i in args_spawn:
-		_spawn_creature(7.0 + i * 3.0)
 
 
 func _die(reason: String) -> void:
@@ -618,7 +635,11 @@ func _look(rel: Vector2) -> void:
 func _press(id: String) -> void:
 	if state != HUD.S_PLAY:
 		return
-	if id == "swap":
+	if id == "reload":
+		_reload()
+	elif id == "swap":
+		if reloading:
+			return
 		slot = 1 - slot
 		gun.visible = slot == 0
 		axe.visible = slot == 1
@@ -649,44 +670,79 @@ func _ray(dist: float) -> Dictionary:
 	return get_world_3d().direct_space_state.intersect_ray(q)
 
 
+func _gun_pose(t: float) -> void:
+	gun_seg_end = -1.0
+	gun_ap.seek(t, true)
+	gun_ap.pause()
+
+
+func _gun_play(seg: Vector2) -> void:
+	gun_ap.play("allanims")
+	gun_ap.seek(seg.x, true)
+	gun_seg_end = seg.y
+
+
+func _gun_tick() -> void:
+	if gun_seg_end >= 0.0 and gun_ap.current_animation_position >= gun_seg_end:
+		_gun_pose(GA_IDLE if mag > 0 else GA_LOCKED)
+
+
 func _shoot() -> void:
-	if shoot_cd > 0.0:
+	if shoot_cd > 0.0 or reloading:
 		return
-	if ammo <= 0:
-		play("click", -4.0)
-		_say("Out of ammo")
-		shoot_cd = 0.4
+	if mag <= 0:
+		if ammo > 0:
+			_reload()
+		else:
+			play("click", -4.0)
+			_say("Out of ammo")
+			shoot_cd = 0.4
 		return
-	ammo -= 1
-	shoot_cd = 0.62
-	play("shot", 2.0, randf_range(0.95, 1.05))
+	mag -= 1
+	shoot_cd = 0.26
+	play("shot", 0.0, randf_range(1.0, 1.1))
 	muzzle_flash.visible = true
 	muzzle_flash.rotation.z = randf() * TAU
-	muzzle_light.light_energy = 9.0
-	get_tree().create_timer(0.06).timeout.connect(func() -> void: muzzle_flash.visible = false)
+	muzzle_light.light_energy = 7.0
+	get_tree().create_timer(0.05).timeout.connect(func() -> void: muzzle_flash.visible = false)
 	var tw := create_tween()
-	tw.tween_property(muzzle_light, "light_energy", 0.0, 0.09)
-	var base_z := -0.4
-	gun.position.z = base_z + 0.07
-	gun.rotation.x = 0.16
+	tw.tween_property(muzzle_light, "light_energy", 0.0, 0.08)
+	gun.position.z = GUN_POS.z + 0.03
+	gun.rotation.x = 0.1
 	var tw2 := create_tween()
 	tw2.set_parallel(true)
-	tw2.tween_property(gun, "position:z", base_z, 0.3).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	tw2.tween_property(gun, "rotation:x", 0.0, 0.35).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	pitch = clampf(pitch + 0.035 + randf() * 0.01, -1.35, 1.35)
+	tw2.tween_property(gun, "position:z", GUN_POS.z, 0.22).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tw2.tween_property(gun, "rotation:x", 0.0, 0.28).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_gun_play(GA_FIRE)
+	pitch = clampf(pitch + 0.03 + randf() * 0.008, -1.35, 1.35)
 	cam.rotation.x = pitch
-	shake = maxf(shake, 0.15)
-	var r := _ray(140.0)
+	shake = maxf(shake, 0.12)
+	var r := _ray(160.0)
 	if r.is_empty():
 		return
-	var c: Node = r["collider"]
-	var hp: Vector3 = r["position"]
-	if c.is_in_group("enemy"):
-		var head: bool = hp.y - (c as Node3D).global_position.y > 1.82
-		_puff(hp, true)
-		c.take_hit(36.0, head)
-	else:
-		_puff(hp, false)
+	_puff(r["position"], false)
+
+
+## Reload: plays the reload part of the model's own animation (hands, magazine, slide release).
+func _reload() -> void:
+	if reloading or slot != 0 or mag >= MAG_SIZE or ammo <= 0 or state != HUD.S_PLAY:
+		return
+	reloading = true
+	_gun_play(GA_RELOAD)
+	await get_tree().create_timer(0.35).timeout
+	play("click", -3.0, 0.7)  # magazine out
+	await get_tree().create_timer(0.55).timeout
+	play("pickup", -6.0, 1.1)
+	await get_tree().create_timer(0.35).timeout
+	play("click", 0.0, 1.15)  # magazine in
+	var take := mini(MAG_SIZE - mag, ammo)
+	mag += take
+	ammo -= take
+	await get_tree().create_timer(0.7).timeout
+	play("click", -1.0, 0.9)  # slide release
+	await get_tree().create_timer(0.35).timeout
+	_gun_pose(GA_IDLE)
+	reloading = false
 
 
 func _chop() -> void:
@@ -714,10 +770,6 @@ func _chop_hit() -> void:
 			_fell(c as StaticBody3D)
 		else:
 			_say("Chop... (%d)" % hp)
-	elif c.is_in_group("enemy"):
-		play("chop", 0.0, 0.8)
-		_puff(r["position"], true)
-		c.take_hit(28.0, false)
 
 
 func _fell(tree: StaticBody3D) -> void:
@@ -804,55 +856,13 @@ func damage_player(amount: float, _from: Vector3) -> void:
 		_die("The Carucaus tore you apart.")
 
 
-func on_creature_hit(c: Node3D, head: bool) -> void:
-	play("thud", 0.0, 1.2 if head else 1.0)
-	_puff(c.global_position + Vector3(0, 1.9 if head else 1.3, 0), true)
-
-
-func creature_died(pos: Vector3) -> void:
-	kills += 1
-	var q := QuadMesh.new()
-	q.size = Vector2(2.2, 2.2)
-	var mi := MeshInstance3D.new()
-	mi.mesh = q
-	mi.material_override = world.blood_mats[randi() % world.blood_mats.size()]
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mi.position = Vector3(pos.x, world.hgt(pos.x, pos.z) + 0.04, pos.z)
-	mi.rotation = Vector3(-PI * 0.5, 0, randf() * TAU)
-	add_child(mi)
-	if randf() < 0.6:
-		var box := MeshInstance3D.new()
-		var bm := BoxMesh.new()
-		bm.size = Vector3(0.22, 0.1, 0.15)
-		box.mesh = bm
-		box.material_override = GFX.prop("lantern")
-		box.position = Vector3(pos.x + randf_range(-0.8, 0.8), world.hgt(pos.x, pos.z) + 0.07, pos.z + randf_range(-0.8, 0.8))
-		box.rotation.y = randf() * TAU
-		add_child(box)
-		pickups.append(box)
-
-
-func _spawn_creature(dist := 0.0) -> void:
-	var ang := randf() * TAU
-	var d := dist if dist > 0.0 else randf_range(62.0, 85.0)
-	var p := player.global_position + Vector3(cos(ang), 0, sin(ang)) * d
-	if dist > 0.0:  # debug spawns appear in front of the player
-		var fwd := -player.global_transform.basis.z
-		p = player.global_position + fwd * d + player.global_transform.basis.x * randf_range(-2.0, 2.0)
-	if Vector2(p.x, p.z).length() > 132.0:
-		p = Vector3(p.x, 0, p.z).normalized() * 125.0
-	var c := CREATURE.new()
-	c.game = self
-	c.position = Vector3(p.x, world.hgt(p.x, p.z) + 0.3, p.z)
-	add_child(c)
-
-
 # ================================================================== per-frame
 func _process(delta: float) -> void:
 	t_all += delta
 	if state == HUD.S_LOADING:
 		return
 	_update_fire(delta)
+	_gun_tick()
 	sky_t -= delta
 	if sky_t <= 0.0:
 		sky_t = 0.2
@@ -904,14 +914,6 @@ func _play_frame(delta: float) -> void:
 			return
 	elif warmth > 55.0 and health < 100.0:
 		health = minf(100.0, health + delta * 1.2)
-	# --- creatures
-	spawn_t -= delta
-	var prog := clampf(t_play / DAWN_TIME, 0.0, 1.0)
-	if spawn_t <= 0.0 and prog < 0.93:
-		spawn_t = lerpf(32.0, 12.0, prog)
-		var alive := get_tree().get_nodes_in_group("enemy").size()
-		if alive < 1 + int(prog * 4.0):
-			_spawn_creature()
 	if t_play >= DAWN_TIME:
 		_win()
 		return
@@ -1082,6 +1084,7 @@ func _update_sky() -> void:
 
 func _update_hud(_delta: float) -> void:
 	hud.ammo = ammo
+	hud.mag = mag
 	hud.wood = wood
 	hud.stash = stash
 	hud.fuel = fuel

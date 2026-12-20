@@ -146,7 +146,7 @@ func make_environment() -> void:
 	env.fog_light_energy = 1.0
 	env.fog_density = 0.0075
 	env.fog_sky_affect = 0.85
-	env.fog_aerial_perspective = 0.35
+	env.fog_aerial_perspective = 0.35 if quality >= 2 else 0.0
 	env.fog_height = 2.0
 	env.fog_height_density = 0.06
 	env.glow_enabled = quality >= 2  # glow is a heavy full-screen pass on phones
@@ -1038,7 +1038,7 @@ func scatter(mesh: Mesh, mat: Material, xfs: Array, sectors := 8, shadows := tru
 	var groups := {}
 	for t in xfs:
 		var tf: Transform3D = t
-		var k := int(floor((atan2(tf.origin.z, tf.origin.x) + PI) / TAU * sectors)) % sectors
+		var k := Vector2i(int(floor(tf.origin.x / 36.0)), int(floor(tf.origin.z / 36.0)))  # small map cells: the GPU skips everything outside the view
 		if not groups.has(k):
 			groups[k] = []
 		groups[k].append(tf)
@@ -1056,8 +1056,8 @@ func scatter(mesh: Mesh, mat: Material, xfs: Array, sectors := 8, shadows := tru
 			mi.material_override = mat
 		if not shadows:
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		if vis_end > 0.0:
-			mi.visibility_range_end = vis_end
+		if true:
+			mi.visibility_range_end = vis_end if vis_end > 0.0 else 330.0
 			mi.visibility_range_end_margin = 10.0
 			mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
 		add_child(mi)

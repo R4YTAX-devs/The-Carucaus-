@@ -1,0 +1,40 @@
+name: Build APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    container:
+      image: barichello/godot-ci:4.3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build APK
+        run: |
+          mkdir -p ~/.local/share/godot/export_templates ~/.config/godot build
+          mv /root/.local/share/godot/export_templates/* ~/.local/share/godot/export_templates/ || true
+          [ -f /root/debug.keystore ] || keytool -keyalg RSA -genkeypair -alias androiddebugkey -keypass android -keystore /root/debug.keystore -storepass android -dname "CN=Android Debug,O=Android,C=US" -validity 9999 -deststoretype pkcs12
+          JH=$(dirname $(dirname $(readlink -f $(which keytool))))
+          echo "Java home: $JH"
+          echo '[gd_resource type="EditorSettings" format=3]' > ~/.config/godot/editor_settings-4.tres
+          echo '[resource]' >> ~/.config/godot/editor_settings-4.tres
+          echo 'export/android/android_sdk_path = "/usr/lib/android-sdk"' >> ~/.config/godot/editor_settings-4.tres
+          echo "export/android/java_sdk_path = \"$JH\"" >> ~/.config/godot/editor_settings-4.tres
+          echo 'export/android/debug_keystore = "/root/debug.keystore"' >> ~/.config/godot/editor_settings-4.tres
+          echo 'export/android/debug_keystore_user = "androiddebugkey"' >> ~/.config/godot/editor_settings-4.tres
+          echo 'export/android/debug_keystore_pass = "android"' >> ~/.config/godot/editor_settings-4.tres
+          echo 'export/android/force_system_user = false' >> ~/.config/godot/editor_settings-4.tres
+          godot --headless --import || true
+          godot --headless --verbose --export-debug "Android" build/carucaus.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: carucaus-apk
+          path: build/carucaus.apk
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: The Carucaus (latest build)
+          files: build/carucaus.apk

@@ -175,7 +175,7 @@ func make_environment() -> void:
 	sun.shadow_bias = 0.04
 	sun.shadow_normal_bias = 1.2
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if quality == 0 else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	sun.directional_shadow_max_distance = [42.0, 58.0, 90.0][quality]
+	sun.directional_shadow_max_distance = [34.0, 44.0, 80.0][quality]
 	sun.directional_shadow_split_1 = 0.22
 	sun.light_angular_distance = 0.6 if quality >= 2 else 0.0
 	add_child(sun)

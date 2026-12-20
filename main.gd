@@ -104,7 +104,7 @@ var last_step := 0
 var sway := Vector2.ZERO  # weapon lag when turning
 
 # render scale (adapts to the phone so it keeps a steady frame rate)
-const RES_TARGET_H := [800.0, 990.0, 1080.0]
+const RES_TARGET_H := [720.0, 864.0, 1000.0]
 var res_max := 0.6
 var res_min := 0.4
 var res_cur := 0.6
@@ -165,11 +165,11 @@ func _apply_render_settings() -> void:
 	if win_h < 200.0:
 		win_h = 1080.0
 	res_max = clampf(RES_TARGET_H[quality] / win_h, 0.4, 1.0)
-	res_min = clampf(res_max * 0.84, 0.6, res_max)
+	res_min = clampf(res_max * 0.74, 0.55, res_max)
 	res_cur = res_max
 	vp.scaling_3d_scale = res_cur
 	vp.msaa_3d = Viewport.MSAA_DISABLED
-	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
+	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if quality >= 1 else Viewport.SCREEN_SPACE_AA_DISABLED
 	vp.use_debanding = true
 	RenderingServer.directional_shadow_atlas_set_size(1024 if quality < 2 else 2048, true)
 	RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_HARD if quality == 0 else RenderingServer.SHADOW_QUALITY_SOFT_LOW)
@@ -362,8 +362,8 @@ func _snow_emitter(n: int, life: float, pm: ParticleProcessMaterial, mat: Shader
 
 
 func _make_snow() -> void:
-	var far_n: int = [1400, 2600, 4000][quality]
-	var near_n: int = [300, 520, 760][quality]
+	var far_n: int = [1000, 1900, 3200][quality]
+	var near_n: int = [220, 380, 600][quality]
 	snow_sh_far = GFX.snow_mat(0.042, 0.85, 20.0, 34.0, 0.0036)
 	snow_pm_far = _snow_process(Vector3(30, 0.5, 30), 1.0)
 	snow_far = _snow_emitter(far_n, 9.5, snow_pm_far, snow_sh_far, Vector3(0, 10.5, 0), AABB(Vector3(-36, -14, -36), Vector3(72, 28, 72)))
@@ -707,12 +707,12 @@ func _shoot() -> void:
 	get_tree().create_timer(0.05).timeout.connect(func() -> void: muzzle_flash.visible = false)
 	var tw := create_tween()
 	tw.tween_property(muzzle_light, "light_energy", 0.0, 0.08)
-	gun.position.z = GUN_POS.z + 0.03
-	gun.rotation.x = 0.1
+	gun.position = GUN_POS + Vector3(0.0, 0.015, 0.075)
+	gun.rotation = Vector3(0.24, randf_range(-0.03, 0.03), randf_range(-0.04, 0.04))
 	var tw2 := create_tween()
 	tw2.set_parallel(true)
-	tw2.tween_property(gun, "position:z", GUN_POS.z, 0.22).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	tw2.tween_property(gun, "rotation:x", 0.0, 0.28).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tw2.tween_property(gun, "position", GUN_POS, 0.3).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tw2.tween_property(gun, "rotation", Vector3.ZERO, 0.34).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	_gun_play(GA_FIRE)
 	pitch = clampf(pitch + 0.03 + randf() * 0.008, -1.35, 1.35)
 	cam.rotation.x = pitch
@@ -1026,6 +1026,11 @@ func _physics_process(delta: float) -> void:
 	player.velocity.x = hv.x
 	player.velocity.z = hv.y
 	player.velocity.y -= 18.0 * delta
+	var step_motion := Vector3(player.velocity.x, 0.0, player.velocity.z) * delta
+	if step_motion.length() > 0.0005 and player.is_on_floor():
+		var ptf := player.global_transform
+		if player.test_move(ptf, step_motion) and not player.test_move(ptf.translated(Vector3(0, 0.34, 0)), step_motion):
+			player.global_position.y += 0.3  # climb a low step such as the cabin door sill
 	var before := player.global_position
 	player.move_and_slide()
 	var moved := Vector2(player.global_position.x - before.x, player.global_position.z - before.z).length()

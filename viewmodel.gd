@@ -1,5 +1,5 @@
 extends RefCounted
-## First-person hands, rifle, axe and torch (built from code).
+## First-person hands, rifle and axe (built from code).
 
 const MB = preload("res://mesh_builder.gd")
 const GFX = preload("res://gfx.gd")
@@ -72,20 +72,4 @@ static func make_axe() -> Node3D:
 	_inst(root, wood, "gunwood")
 	_inst(root, metal, "metal")
 	_arm(root, Vector3(0.0, -0.12, 0.01), Vector3(0.08, -0.42, 0.42))
-	return root
-
-
-static func make_torch(flame_maker: Callable) -> Node3D:
-	var root := Node3D.new()
-	var wood := MB.new(5)
-	var rag := MB.new(6)
-	wood.add_cyl(Vector3(0, -0.2, 0), Vector3(0, 0.28, 0), 0.024, 0.03, 7, Color(1, 1, 1, 1), false, true)
-	rag.add_cyl(Vector3(0, 0.22, 0), Vector3(0, 0.38, 0), 0.034, 0.046, 8, Color(1, 1, 1, 1), true)
-	_inst(root, wood, "wood_dark")
-	_inst(root, rag, "charred")
-	_arm(root, Vector3(0, -0.06, 0.0), Vector3(-0.05, -0.3, 0.45))
-	var fp := Node3D.new()
-	fp.position = Vector3(0, 0.4, 0)
-	root.add_child(fp)
-	flame_maker.call(fp)
 	return root

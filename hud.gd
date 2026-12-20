@@ -34,6 +34,7 @@ var joy_knob := Vector2.ZERO
 var kills := 0
 var show_ui := true
 var quality_rect := Rect2()
+var redraw_t := 0.0
 
 
 func _ready() -> void:
@@ -54,7 +55,10 @@ func _process(delta: float) -> void:
 		"use": [Vector2(sx - 335, sy - 105), 56.0],
 		"swap": [Vector2(sx - 108, sy - 350), 48.0]}
 	quality_rect = Rect2(40, sy - 104, 330, 62)
-	queue_redraw()
+	redraw_t += delta
+	if redraw_t >= 0.032:  # ~30 fps is plenty for the HUD and saves a lot of text drawing
+		redraw_t = 0.0
+		queue_redraw()
 
 
 func _txt(text: String, pos: Vector2, fs: int, col: Color, align := HORIZONTAL_ALIGNMENT_LEFT, w := -1.0, outline := 6, ocol := Color(0, 0, 0, 0.85)) -> void:

@@ -23,13 +23,14 @@ var cam: Camera3D
 var rig: Node3D
 var gun: Node3D
 var axe: Node3D
-var torch: Node3D
-var torch_light: OmniLight3D
 var muzzle_light: OmniLight3D
 var muzzle_flash: MeshInstance3D
 var snow_far: GPUParticles3D
 var snow_near: GPUParticles3D
-var snow_mat_far: ParticleProcessMaterial
+var snow_pm_far: ParticleProcessMaterial
+var snow_pm_near: ParticleProcessMaterial
+var snow_sh_far: ShaderMaterial
+var snow_sh_near: ShaderMaterial
 var hud: Control
 var post_mat: ShaderMaterial
 var sounds: Dictionary = {}
@@ -82,6 +83,25 @@ var args_cam := ""
 var args_time := -1.0
 var args_spawn := 0
 
+# walking / camera feel
+const WALK_MAX := 2.35  # m/s at full stick: a steady, heavy walk (no sprint)
+const STEP_LEN := 0.92  # metres per footstep
+var real_speed := 0.0
+var bob_u := 0.0  # footstep counter, 1.0 = one step
+var bob_amp := 0.0
+var last_step := 0
+var sway := Vector2.ZERO  # weapon lag when turning
+
+# render scale (adapts to the phone so it keeps a steady frame rate)
+const RES_TARGET_H := [504.0, 612.0, 756.0]
+var res_max := 0.6
+var res_min := 0.4
+var res_cur := 0.6
+var res_cd := 5.0
+var fps_acc := 0.0
+var fps_n := 0
+var sky_t := 0.0
+
 
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
@@ -95,10 +115,7 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--quality="):
 			quality = int(a.substr(10))
-	var vp := get_viewport()
-	vp.scaling_3d_scale = [0.72, 0.85, 1.0][quality]
-	vp.msaa_3d = Viewport.MSAA_2X if quality >= 2 else Viewport.MSAA_DISABLED
-	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if quality >= 1 else Viewport.SCREEN_SPACE_AA_DISABLED
+	_apply_render_settings()
 	_make_layers()
 	hud.quality_label = QUALITY_NAMES[quality]
 	hud.loading_text = "Waking up"
@@ -111,6 +128,7 @@ func _ready() -> void:
 	add_child(world)
 	world.progress.connect(func(t: String) -> void: hud.loading_text = t)
 	world.setup(quality)
+	CREATURE.warm()
 	await world.build_all()
 	hud.loading_text = "Dressing for the cold"
 	await get_tree().process_frame
@@ -123,11 +141,82 @@ func _ready() -> void:
 		await get_tree().process_frame
 	sounds = th.wait_to_finish()
 	_make_audio()
+	await _warm_up()
 	post_mat.set_shader_parameter("fade", 0.0)
 	_enter_title()
 	print("[Carucaus] ready in %.1f s (quality %d)" % [Time.get_ticks_msec() / 1000.0, quality])
 	if args_cam != "" or args_time >= 0.0:
 		_start_game(true)
+
+
+func _apply_render_settings() -> void:
+	var vp := get_viewport()
+	var win_h := float(DisplayServer.window_get_size().y)
+	if win_h < 200.0:
+		win_h = 1080.0
+	res_max = clampf(RES_TARGET_H[quality] / win_h, 0.4, 1.0)
+	res_min = clampf(res_max * 0.68, 0.36, res_max)
+	res_cur = res_max
+	vp.scaling_3d_scale = res_cur
+	vp.msaa_3d = Viewport.MSAA_DISABLED
+	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
+	vp.use_debanding = true
+	RenderingServer.directional_shadow_atlas_set_size(1024 if quality < 2 else 2048, true)
+	RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_HARD if quality == 0 else RenderingServer.SHADOW_QUALITY_SOFT_LOW)
+	RenderingServer.positional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_HARD if quality < 2 else RenderingServer.SHADOW_QUALITY_SOFT_LOW)
+	vp.positional_shadow_atlas_size = 1024 if quality < 2 else 2048
+	Engine.max_fps = 60
+
+
+func _dyn_res(delta: float) -> void:
+	fps_acc += delta
+	fps_n += 1
+	if fps_acc < 1.5:
+		return
+	var fps := float(fps_n) / fps_acc
+	fps_acc = 0.0
+	fps_n = 0
+	res_cd -= 1.5
+	if res_cd > 0.0:
+		return
+	var target := res_cur
+	if fps < 28.0:
+		target = maxf(res_min, res_cur - 0.06)
+	elif fps > 54.0 and res_cur < res_max:
+		target = minf(res_max, res_cur + 0.04)
+	if absf(target - res_cur) > 0.001:
+		res_cur = target
+		get_viewport().scaling_3d_scale = res_cur
+		res_cd = 3.0
+
+
+## Draw every effect once while the loading screen still covers the view, so nothing hitches the first time it appears.
+func _warm_up() -> void:
+	rig.visible = true
+	axe.visible = true
+	muzzle_flash.visible = true
+	muzzle_light.light_energy = 1.0
+	var fwd := -player.global_transform.basis.z
+	for i in mini(4, prints.size()):
+		var p := prints[i] as MeshInstance3D
+		p.position = player.global_position + fwd * (2.0 + i) + Vector3(0, 0.1, 0)
+		p.rotation = Vector3(-PI * 0.5, 0, 0)
+		p.visible = true
+	var c := CREATURE.new()
+	c.game = self
+	c.position = player.global_position + fwd * 5.0
+	add_child(c)
+	_puff(player.global_position + fwd * 3.0 + Vector3(0, 1.2, 0), true)
+	_puff(player.global_position + fwd * 3.5 + Vector3(0, 1.2, 0), false)
+	for i in 4:
+		await get_tree().process_frame
+	c.queue_free()
+	for p in prints:
+		(p as MeshInstance3D).visible = false
+	muzzle_flash.visible = false
+	muzzle_light.light_energy = 0.0
+	axe.visible = false
+	rig.visible = false
 
 
 func _load_quality() -> int:
@@ -169,6 +258,7 @@ func _make_player() -> void:
 	player.rotation.y = PI
 	player.collision_layer = 4
 	player.collision_mask = 1
+	player.floor_snap_length = 0.6
 	var cs := CollisionShape3D.new()
 	var cap := CapsuleShape3D.new()
 	cap.radius = 0.35
@@ -194,22 +284,6 @@ func _make_player() -> void:
 	axe.rotation_degrees = Vector3(10, 0, 0)
 	axe.visible = false
 	rig.add_child(axe)
-	torch = VM.make_torch(func(fp: Node3D) -> void:
-		world.make_flame(fp, 0.22, 12, Color(1.0, 0.85, 0.5, 0.8), Color(1.0, 0.4, 0.08, 0.5), 0.4, 0.5)
-		var sm: CPUParticles3D = world.make_smoke(fp, 8, 2.5, 0.45, 0.2)
-		sm.emission_sphere_radius = 0.05
-		sm.position = Vector3(0, 0.1, 0))
-	torch.position = Vector3(-0.52, -0.44, -0.66)
-	torch.scale = Vector3(0.8, 0.8, 0.8)
-	torch.rotation_degrees = Vector3(-10, 0, 16)
-	rig.add_child(torch)
-	torch_light = OmniLight3D.new()
-	torch_light.position = Vector3(-0.5, 0.08, -0.7)
-	torch_light.light_color = Color(1.0, 0.62, 0.27)
-	torch_light.light_energy = 2.0
-	torch_light.omni_range = 15.0
-	torch_light.omni_attenuation = 1.2
-	cam.add_child(torch_light)
 	muzzle_light = OmniLight3D.new()
 	muzzle_light.position = Vector3(0, 0.02, -0.75)
 	muzzle_light.light_color = Color(1, 0.7, 0.35)
@@ -236,58 +310,58 @@ func _make_player() -> void:
 	rig.visible = false
 
 
-func _make_snow() -> void:
-	var amounts: Array = [900, 1500, 2300]
-	snow_far = GPUParticles3D.new()
-	snow_far.amount = amounts[quality]
-	snow_far.lifetime = 8.0
-	snow_far.preprocess = 8.0
-	snow_far.local_coords = false
-	snow_far.visibility_aabb = AABB(Vector3(-40, -14, -40), Vector3(80, 30, 80))
-	snow_mat_far = ParticleProcessMaterial.new()
-	snow_mat_far.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
-	snow_mat_far.emission_box_extents = Vector3(26, 0.5, 26)
-	snow_mat_far.direction = Vector3(0.3, -1, 0.1)
-	snow_mat_far.spread = 14.0
-	snow_mat_far.gravity = Vector3(0.9, -0.8, 0.3)
-	snow_mat_far.initial_velocity_min = 0.6
-	snow_mat_far.initial_velocity_max = 1.4
-	snow_mat_far.scale_min = 0.5
-	snow_mat_far.scale_max = 1.4
-	snow_mat_far.turbulence_enabled = true
-	snow_mat_far.turbulence_noise_strength = 0.7
-	snow_mat_far.turbulence_noise_scale = 3.0
-	snow_mat_far.color = Color(0.92, 0.96, 1.0, 0.85)
-	snow_far.process_material = snow_mat_far
-	snow_far.draw_pass_1 = GFX.quad(0.055, GFX.sprite_mat(GFX.soft_sprite("flake", 0.55), false, true))
-	snow_far.position = Vector3(0, 12, 0)
-	snow_far.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	player.add_child(snow_far)
-	snow_near = GPUParticles3D.new()
-	snow_near.amount = 220 if quality > 0 else 100
-	snow_near.lifetime = 5.0
-	snow_near.preprocess = 5.0
-	snow_near.local_coords = false
-	snow_near.visibility_aabb = AABB(Vector3(-12, -8, -12), Vector3(24, 16, 24))
+func _snow_process(ext: Vector3, size_mul: float) -> ParticleProcessMaterial:
 	var pm := ParticleProcessMaterial.new()
 	pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
-	pm.emission_box_extents = Vector3(7, 0.5, 7)
-	pm.direction = Vector3(0.3, -1, 0.1)
-	pm.spread = 10.0
-	pm.gravity = Vector3(1.0, -0.9, 0.3)
-	pm.initial_velocity_min = 0.5
-	pm.initial_velocity_max = 1.0
-	pm.scale_min = 0.7
-	pm.scale_max = 1.6
-	pm.turbulence_enabled = true
-	pm.turbulence_noise_strength = 0.9
-	pm.turbulence_noise_scale = 2.0
-	pm.color = Color(0.95, 0.97, 1.0, 0.9)
-	snow_near.process_material = pm
-	snow_near.draw_pass_1 = GFX.quad(0.11, GFX.sprite_mat(GFX.soft_sprite("flake", 0.55), false, true))
-	snow_near.position = Vector3(0, 5, 0)
-	snow_near.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	player.add_child(snow_near)
+	pm.emission_box_extents = ext
+	pm.direction = Vector3(0, -1, 0)
+	pm.spread = 180.0
+	pm.initial_velocity_min = 0.0
+	pm.initial_velocity_max = 0.25
+	pm.gravity = Vector3(0.9, -2.8, 0.3)  # with the damping below this is a drift of roughly 0.9 to 1.5 m/s
+	pm.damping_min = 1.8
+	pm.damping_max = 3.2
+	pm.scale_min = 0.6 * size_mul
+	pm.scale_max = 1.5 * size_mul
+	pm.collision_mode = ParticleProcessMaterial.COLLISION_HIDE_ON_CONTACT
+	return pm
+
+
+func _snow_emitter(n: int, life: float, pm: ParticleProcessMaterial, mat: ShaderMaterial, pos: Vector3, box: AABB) -> GPUParticles3D:
+	var p := GPUParticles3D.new()
+	p.amount = n
+	p.lifetime = life
+	p.preprocess = life
+	p.local_coords = false
+	p.visibility_aabb = box
+	p.process_material = pm
+	var q := QuadMesh.new()
+	q.size = Vector2(1, 1)
+	q.material = mat
+	p.draw_pass_1 = q
+	p.position = pos
+	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	player.add_child(p)
+	return p
+
+
+func _make_snow() -> void:
+	var far_n: int = [1400, 2600, 4000][quality]
+	var near_n: int = [300, 520, 760][quality]
+	snow_sh_far = GFX.snow_mat(0.042, 0.85, 20.0, 34.0, 0.0036)
+	snow_pm_far = _snow_process(Vector3(30, 0.5, 30), 1.0)
+	snow_far = _snow_emitter(far_n, 9.5, snow_pm_far, snow_sh_far, Vector3(0, 10.5, 0), AABB(Vector3(-36, -14, -36), Vector3(72, 28, 72)))
+	snow_sh_near = GFX.snow_mat(0.07, 0.92, 9.0, 15.0, 0.0030)
+	snow_pm_near = _snow_process(Vector3(13, 0.5, 13), 1.25)
+	snow_near = _snow_emitter(near_n, 6.5, snow_pm_near, snow_sh_near, Vector3(0, 7.5, 0), AABB(Vector3(-16, -10, -16), Vector3(32, 20, 32)))
+	for sh in [snow_sh_far, snow_sh_near]:
+		sh.set_shader_parameter("fire_pos", world.fire_pos + Vector3(0, 1.0, 0))
+	# roofs stop the snow, so none falls through the cabin ceiling
+	for bl in world.snow_blockers:
+		var cb := GPUParticlesCollisionBox3D.new()
+		cb.size = bl[1]
+		cb.transform = bl[0]
+		add_child(cb)
 
 
 func _make_prints() -> void:
@@ -382,6 +456,12 @@ func _begin_play() -> void:
 	hurt = 0.0
 	player.position = PLAYER_START
 	player.rotation.y = PI
+	player.velocity = Vector3.ZERO
+	real_speed = 0.0
+	bob_u = 0.0
+	bob_amp = 0.0
+	last_step = 0
+	sway = Vector2.ZERO
 	pitch = 0.0
 	cam.rotation = Vector3.ZERO
 	cam.position = Vector3(0, 1.6, 0)
@@ -529,6 +609,7 @@ func _on_drag(idx: int, pos: Vector2, rel: Vector2) -> void:
 
 
 func _look(rel: Vector2) -> void:
+	sway = Vector2(clampf(sway.x + rel.x * 0.0010, -0.07, 0.07), clampf(sway.y + rel.y * 0.0010, -0.05, 0.05))
 	player.rotate_y(-rel.x * 0.0042)
 	pitch = clampf(pitch - rel.y * 0.0042, -1.35, 1.35)
 	cam.rotation.x = pitch
@@ -772,8 +853,12 @@ func _process(delta: float) -> void:
 	if state == HUD.S_LOADING:
 		return
 	_update_fire(delta)
-	_update_sky()
+	sky_t -= delta
+	if sky_t <= 0.0:
+		sky_t = 0.2
+		_update_sky()
 	_update_hud(delta)
+	_dyn_res(delta)
 	if state == HUD.S_TITLE:
 		player.rotation.y = PI + 0.3 + sin(t_all * 0.12) * 0.22
 		cam.position = Vector3(0, 1.62 + sin(t_all * 0.5) * 0.02, 0)
@@ -785,7 +870,9 @@ func _process(delta: float) -> void:
 	var cold := clampf((38.0 - warmth) / 38.0, 0.0, 1.0)
 	post_mat.set_shader_parameter("cold", cold)
 	post_mat.set_shader_parameter("hurt", maxf(hurt, clampf((30.0 - health) / 60.0, 0.0, 0.5) * (0.6 + 0.4 * sin(t_all * 3.0))))
-	snow_mat_far.gravity = Vector3(0.7 + sin(t_all * 0.23) * 0.8, -0.8, 0.3 + cos(t_all * 0.17) * 0.4)
+	var gust := Vector3(0.9 + sin(t_all * 0.23) * 0.8 + sin(t_all * 0.071) * 0.5, -2.8, 0.3 + cos(t_all * 0.17) * 0.45)
+	snow_pm_far.gravity = gust
+	snow_pm_near.gravity = gust
 	if wind_p:
 		wind_p.volume_db = -14.0 + sin(t_all * 0.4) * 3.0 + (4.0 if player.position.length() > 20.0 else 0.0)
 	howl_t -= delta
@@ -877,14 +964,27 @@ func _play_frame(delta: float) -> void:
 		move_vec = kv.normalized()
 	elif joy_id == -1:
 		move_vec = Vector2.ZERO
-	# --- camera feel
-	var moving := move_vec.length() > 0.1
-	bob += delta * (9.0 if move_vec.length() > 0.9 else 6.5) * (1.0 if moving else 0.0)
-	var breath := sin(t_all * 1.6) * 0.0035
-	var k := 1.0 if moving else 0.0
-	cam.position = Vector3(sin(bob * 0.5) * 0.02 * k, 1.6 + absf(sin(bob)) * 0.035 * k + breath, 0) + Vector3(randf_range(-1, 1), randf_range(-1, 1), 0) * shake * 0.03
-	rig.position = Vector3(sin(bob * 0.5) * 0.012 * k, -absf(sin(bob)) * 0.014 * k - breath * 0.6, 0)
-	cam.rotation.x = pitch
+	# --- camera feel: the bob is driven by distance walked, one cycle per footstep
+	var sp := clampf(real_speed / WALK_MAX, 0.0, 1.0)
+	bob_amp = lerpf(bob_amp, sp, minf(delta * 7.0, 1.0))
+	bob_u += real_speed * delta / STEP_LEN
+	var vert := pow(0.5 + 0.5 * cos(TAU * bob_u), 1.5)  # lowest when a foot lands
+	var bx := sin(PI * bob_u) * 0.022 * bob_amp
+	var by := -vert * 0.034 * bob_amp
+	var breath := sin(t_all * 1.5) * 0.0035
+	cam.position = Vector3(bx, 1.6 + by + breath, 0) + Vector3(randf_range(-1, 1), randf_range(-1, 1), 0) * shake * 0.03
+	cam.rotation.x = pitch + sin(TAU * bob_u) * 0.004 * bob_amp
+	cam.rotation.z = sin(PI * bob_u) * 0.007 * bob_amp
+	sway = sway.lerp(Vector2.ZERO, minf(delta * 6.0, 1.0))
+	rig.position = Vector3(bx * 0.6, by * 0.7 - breath * 0.6, sin(TAU * bob_u) * 0.006 * bob_amp)
+	rig.rotation = Vector3(sway.y, sway.x, -bx * 0.8)
+	var si := int(floor(bob_u))
+	if si != last_step:
+		last_step = si
+		if real_speed > 0.3:
+			step_foot = -step_foot
+			play("step%d" % (randi() % 3), -9.0 + sp * 5.0, randf_range(0.9, 1.1))
+			_stamp()
 	# --- keep the player in the valley
 	var flat := Vector2(player.position.x, player.position.z)
 	if flat.length() > 126.0:
@@ -905,26 +1005,29 @@ func _physics_process(delta: float) -> void:
 				player.velocity = Vector3(0, player.velocity.y - 18.0 * delta, 0)
 				player.move_and_slide()
 		return
-	var spd := 3.2
-	if move_vec.length() > 0.9:
-		spd = 5.0
-	if warmth < 20.0:
-		spd *= 0.8
-	var dir := player.global_transform.basis * Vector3(move_vec.x, 0.0, move_vec.y)
-	player.velocity.x = dir.x * spd
-	player.velocity.z = dir.z * spd
+	var mag := move_vec.length()
+	var target := Vector2.ZERO
+	if mag > 0.1:
+		var shaped := pow(clampf((mag - 0.1) / 0.9, 0.0, 1.0), 1.25)  # a light push on the stick = a slow, careful step
+		var tspeed := WALK_MAX * shaped
+		if move_vec.y > 0.25:
+			tspeed *= 0.72  # backing up
+		elif absf(move_vec.x) > absf(move_vec.y):
+			tspeed *= 0.88  # side-stepping
+		if warmth < 20.0:
+			tspeed *= 0.8
+		tspeed *= lerpf(0.86, 1.0, world.mud_at(player.position.x, player.position.z))  # untrodden snow drags
+		var dir := player.global_transform.basis * Vector3(move_vec.x, 0.0, move_vec.y).normalized()
+		target = Vector2(dir.x, dir.z) * tspeed
+	var hv := Vector2(player.velocity.x, player.velocity.z)
+	hv = hv.move_toward(target, (7.0 if mag > 0.1 else 11.0) * delta)
+	player.velocity.x = hv.x
+	player.velocity.z = hv.y
 	player.velocity.y -= 18.0 * delta
 	var before := player.global_position
 	player.move_and_slide()
 	var moved := Vector2(player.global_position.x - before.x, player.global_position.z - before.z).length()
-	if player.is_on_floor() and moved > 0.001:
-		step_dist += moved
-		var stride := 1.55 if spd < 4.0 else 2.0
-		if step_dist > stride:
-			step_dist = 0.0
-			step_foot = -step_foot
-			play("step%d" % (randi() % 3), -7.0 if spd < 4.0 else -4.0, randf_range(0.9, 1.1))
-			_stamp()
+	real_speed = lerpf(real_speed, moved / maxf(delta, 0.0001) if player.is_on_floor() else 0.0, minf(delta * 12.0, 1.0))
 
 
 func _stamp() -> void:
@@ -953,7 +1056,9 @@ func _update_fire(_delta: float) -> void:
 	var ff := clampf(fuel / 15.0, 0.0, 1.0)
 	world.fire_light.light_energy = ff * (0.6 + k * 2.6) * (1.0 + 0.14 * sin(t_all * 19.0) + randf() * 0.14)
 	world.fire_light.omni_range = 12.0 + 16.0 * k
-	torch_light.light_energy = 2.0 + sin(t_all * 23.0) * 0.25 + randf() * 0.25
+	var fk := ff * (0.4 + 0.6 * k)
+	snow_sh_far.set_shader_parameter("fire_k", fk)
+	snow_sh_near.set_shader_parameter("fire_k", fk)
 	if world.cabin_lamp:
 		world.cabin_lamp.light_energy = 1.0 + sin(t_all * 7.0) * 0.04 + randf() * 0.05
 	if fire_p:

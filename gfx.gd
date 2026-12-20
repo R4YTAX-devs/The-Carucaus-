@@ -73,6 +73,38 @@ static func sprite_mat(tex: Texture2D, additive: bool, fog := true) -> StandardM
 	return m
 
 
+## Soft round snowflake with mip-maps (so far flakes fade smoothly instead of sparkling as hard pixels).
+static func flake_texture() -> ImageTexture:
+	if _tex.has("flake_img"):
+		return _tex["flake_img"]
+	var n := 64
+	var img := Image.create(n, n, false, Image.FORMAT_RGBA8)
+	for y in n:
+		for x in n:
+			var dx := (x + 0.5) / n * 2.0 - 1.0
+			var dy := (y + 0.5) / n * 2.0 - 1.0
+			var r := sqrt(dx * dx + dy * dy)
+			var a := clampf(1.0 - r, 0.0, 1.0)
+			a = a * a * (3.0 - 2.0 * a)
+			a = pow(a, 1.35)
+			img.set_pixel(x, y, Color(1, 1, 1, a))
+	img.generate_mipmaps()
+	var t := ImageTexture.create_from_image(img)
+	_tex["flake_img"] = t
+	return t
+
+
+static func snow_mat(base_size: float, alpha: float, far0: float, far1: float, min_px: float) -> ShaderMaterial:
+	var m := SH.make(SH.SNOW)
+	m.set_shader_parameter("flake_tex", flake_texture())
+	m.set_shader_parameter("base_size", base_size)
+	m.set_shader_parameter("alpha", alpha)
+	m.set_shader_parameter("fade_far0", far0)
+	m.set_shader_parameter("fade_far1", far1)
+	m.set_shader_parameter("min_px", min_px)
+	return m
+
+
 static func quad(size: float, mat: Material, aspect := 1.0) -> QuadMesh:
 	var q := QuadMesh.new()
 	q.size = Vector2(size, size * aspect)

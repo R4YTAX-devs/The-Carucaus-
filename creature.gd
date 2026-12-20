@@ -1,8 +1,11 @@
 extends CharacterBody3D
 ## A Carucaus: tall, starving, antlered. It hates a big fire but it will wait for it to die.
+## Meshes are built once (3 variants, cached) so spawning one never causes a hitch.
 
 const MB = preload("res://mesh_builder.gd")
 const GFX = preload("res://gfx.gd")
+
+static var _cache := {}  # variant -> Dictionary of ArrayMesh
 
 var game: Node
 var hp := 100.0
@@ -25,7 +28,7 @@ var voice: AudioStreamPlayer3D
 var rng := RandomNumberGenerator.new()
 
 
-func _antler(b: MB, base: Vector3, dir: Vector3, L: float, r: float, depth: int) -> void:
+static func _antler(b: MB, base: Vector3, dir: Vector3, L: float, r: float, depth: int) -> void:
 	var tip := base + dir * L
 	b.add_cyl(base, tip, r, r * 0.55, 4, Color(1, 1, 1, 1))
 	if depth <= 0:
@@ -36,9 +39,64 @@ func _antler(b: MB, base: Vector3, dir: Vector3, L: float, r: float, depth: int)
 		_antler(b, base + dir * L * b.rng.randf_range(0.4, 0.9), nd, L * 0.62, r * 0.6, depth - 1)
 
 
-func _part(parent: Node3D, mb: MB, mat: String) -> void:
+static func _build_variant(v: int) -> Dictionary:
+	var r := RandomNumberGenerator.new()
+	r.seed = 4100 + v * 77
+	var out := {}
+	var body := MB.new(r.randi())
+	body.add_cyl(Vector3(0, 0.9, 0), Vector3(0, 1.0, 0), 0.15, 0.15, 7, Color(1, 1, 1, 1))
+	body.add_cyl(Vector3(0, 1.0, 0), Vector3(0, 1.78, 0.04), 0.14, 0.22, 8, Color(1, 1, 1, 1), true)
+	for i in 6:
+		var y := 1.12 + i * 0.1
+		body.add_box(Vector3(0, y, 0.14 + 0.01 * i), Vector3(0.34 - i * 0.012, 0.022, 0.05), Basis(Vector3.RIGHT, 0.1), Color(1.3, 1.3, 1.3, 1))
+	body.add_box(Vector3(0, 1.75, 0.0), Vector3(0.7, 0.08, 0.12), Basis.IDENTITY, Color(1, 1, 1, 1))
+	body.add_cyl(Vector3(0, 1.78, 0.02), Vector3(0, 1.98, 0.12), 0.065, 0.05, 6, Color(1, 1, 1, 1))
+	for i in 5:
+		var a := float(i) / 5.0 * TAU
+		body.add_box(Vector3(cos(a) * 0.14, 0.78, sin(a) * 0.14), Vector3(0.1, 0.4 + r.randf() * 0.2, 0.02), Basis(Vector3.UP, -a) * Basis(Vector3.RIGHT, r.randf_range(-0.2, 0.2)), Color(0.5, 0.5, 0.5, 0.8))
+	out["body"] = body.build()
+	var skull := MB.new(r.randi())
+	skull.add_ellipsoid(Vector3(0, 0.08, 0.04), Vector3(0.1, 0.13, 0.17), 6, 9, Color(1, 1, 1, 1))
+	skull.add_cyl(Vector3(0, 0.03, 0.14), Vector3(0, -0.02, 0.4), 0.06, 0.03, 7, Color(1, 1, 1, 1), true)
+	skull.add_box(Vector3(0, -0.07, 0.3), Vector3(0.07, 0.02, 0.2), Basis(Vector3.RIGHT, 0.1), Color(0.9, 0.9, 0.9, 1))
+	for sx: float in [-1.0, 1.0]:
+		var base := Vector3(sx * 0.07, 0.2, 0.0)
+		_antler(skull, base, Vector3(sx * 0.5, 0.9, -0.2).normalized(), 0.45, 0.022, 3)
+	out["skull"] = skull.build()
+	for sx: float in [-1.0, 1.0]:
+		var b := MB.new(r.randi())
+		b.add_cyl(Vector3.ZERO, Vector3(sx * 0.04, -0.6, 0.0), 0.055, 0.04, 6, Color(1, 1, 1, 1))
+		b.add_cyl(Vector3(sx * 0.04, -0.6, 0.0), Vector3(sx * 0.02, -1.2, 0.12), 0.04, 0.024, 5, Color(1, 1, 1, 1))
+		for i in 3:
+			var fx := (i - 1) * 0.03
+			b.add_cyl(Vector3(sx * 0.02 + fx, -1.2, 0.12), Vector3(sx * 0.02 + fx * 1.6, -1.52, 0.2), 0.014, 0.003, 4, Color(1.4, 1.4, 1.3, 1))
+		out["arm%d" % int(sx)] = b.build()
+		var l := MB.new(r.randi())
+		l.add_cyl(Vector3.ZERO, Vector3(0, -0.5, -0.12), 0.08, 0.055, 6, Color(1, 1, 1, 1))
+		l.add_cyl(Vector3(0, -0.5, -0.12), Vector3(0, -0.93, 0.06), 0.05, 0.03, 5, Color(1, 1, 1, 1))
+		l.add_box(Vector3(0, -0.95, 0.14), Vector3(0.08, 0.04, 0.24), Basis.IDENTITY, Color(1.2, 1.2, 1.2, 1))
+		out["leg%d" % int(sx)] = l.build()
+	var sm := SphereMesh.new()
+	sm.radius = 0.022
+	sm.height = 0.044
+	sm.radial_segments = 6
+	sm.rings = 3
+	var em := GFX.emissive(Color(0.85, 0.95, 1.0), 6.0)
+	em.disable_fog = true
+	sm.material = em
+	out["eye"] = sm
+	return out
+
+
+static func warm() -> void:
+	for v in 3:
+		if not _cache.has(v):
+			_cache[v] = _build_variant(v)
+
+
+func _part(parent: Node3D, mesh: Mesh, mat: String) -> void:
 	var mi := MeshInstance3D.new()
-	mi.mesh = mb.build()
+	mi.mesh = mesh
 	mi.material_override = GFX.prop(mat)
 	parent.add_child(mi)
 
@@ -57,50 +115,26 @@ func _ready() -> void:
 	cs.shape = cap
 	cs.position = Vector3(0, 1.1, 0)
 	add_child(cs)
+	var v := rng.randi() % 3
+	if not _cache.has(v):
+		_cache[v] = _build_variant(v)
+	var M: Dictionary = _cache[v]
 	torso = Node3D.new()
 	add_child(torso)
-	var body := MB.new(rng.randi())
-	body.add_cyl(Vector3(0, 0.9, 0), Vector3(0, 1.0, 0), 0.15, 0.15, 7, Color(1, 1, 1, 1))
-	body.add_cyl(Vector3(0, 1.0, 0), Vector3(0, 1.78, 0.04), 0.14, 0.22, 8, Color(1, 1, 1, 1), true)
-	for i in 6:
-		var y := 1.12 + i * 0.1
-		body.add_box(Vector3(0, y, 0.14 + 0.01 * i), Vector3(0.34 - i * 0.012, 0.022, 0.05), Basis(Vector3.RIGHT, 0.1), Color(1.3, 1.3, 1.3, 1))
-	body.add_box(Vector3(0, 1.75, 0.0), Vector3(0.7, 0.08, 0.12), Basis.IDENTITY, Color(1, 1, 1, 1))
-	body.add_cyl(Vector3(0, 1.78, 0.02), Vector3(0, 1.98, 0.12), 0.065, 0.05, 6, Color(1, 1, 1, 1))
-	# tattered rags
-	for i in 5:
-		var a := float(i) / 5.0 * TAU
-		body.add_box(Vector3(cos(a) * 0.14, 0.78, sin(a) * 0.14), Vector3(0.1, 0.4 + rng.randf() * 0.2, 0.02), Basis(Vector3.UP, -a) * Basis(Vector3.RIGHT, rng.randf_range(-0.2, 0.2)), Color(0.5, 0.5, 0.5, 0.8))
-	_part(torso, body, "creature")
+	_part(torso, M["body"], "creature")
 	head = Node3D.new()
 	head.position = Vector3(0, 1.98, 0.1)
 	torso.add_child(head)
-	var skull := MB.new(rng.randi())
-	skull.add_ellipsoid(Vector3(0, 0.08, 0.04), Vector3(0.1, 0.13, 0.17), 6, 9, Color(1, 1, 1, 1))
-	skull.add_cyl(Vector3(0, 0.03, 0.14), Vector3(0, -0.02, 0.4), 0.06, 0.03, 7, Color(1, 1, 1, 1), true)
-	skull.add_box(Vector3(0, -0.07, 0.3), Vector3(0.07, 0.02, 0.2), Basis(Vector3.RIGHT, 0.1), Color(0.9, 0.9, 0.9, 1))
-	for sx: float in [-1.0, 1.0]:
-		var base := Vector3(sx * 0.07, 0.2, 0.0)
-		_antler(skull, base, Vector3(sx * 0.5, 0.9, -0.2).normalized(), 0.45, 0.022, 3)
-	_part(head, skull, "bone")
+	_part(head, M["skull"], "bone")
 	for sx: float in [-1.0, 1.0]:
 		var eye := MeshInstance3D.new()
-		var sm := SphereMesh.new()
-		sm.radius = 0.022
-		sm.height = 0.044
-		sm.radial_segments = 6
-		sm.rings = 3
-		var em := GFX.emissive(Color(0.85, 0.95, 1.0), 6.0)
-		em.disable_fog = true
-		sm.material = em
-		eye.mesh = sm
+		eye.mesh = M["eye"]
 		eye.position = Vector3(sx * 0.055, 0.1, 0.17)
 		head.add_child(eye)
-	# long arms
-	arm_l = _make_arm(-1.0)
-	arm_r = _make_arm(1.0)
-	leg_l = _make_leg(-1.0)
-	leg_r = _make_leg(1.0)
+	arm_l = _make_arm(-1.0, M)
+	arm_r = _make_arm(1.0, M)
+	leg_l = _make_leg(-1.0, M)
+	leg_r = _make_leg(1.0, M)
 	voice = AudioStreamPlayer3D.new()
 	voice.max_distance = 80.0
 	voice.unit_size = 9.0
@@ -109,29 +143,19 @@ func _ready() -> void:
 	growl_t = rng.randf_range(2.0, 5.0)
 
 
-func _make_arm(sx: float) -> Node3D:
+func _make_arm(sx: float, M: Dictionary) -> Node3D:
 	var n := Node3D.new()
 	n.position = Vector3(sx * 0.36, 1.72, 0.0)
 	torso.add_child(n)
-	var b := MB.new(rng.randi())
-	b.add_cyl(Vector3.ZERO, Vector3(sx * 0.04, -0.6, 0.0), 0.055, 0.04, 6, Color(1, 1, 1, 1))
-	b.add_cyl(Vector3(sx * 0.04, -0.6, 0.0), Vector3(sx * 0.02, -1.2, 0.12), 0.04, 0.024, 5, Color(1, 1, 1, 1))
-	for i in 3:
-		var fx := (i - 1) * 0.03
-		b.add_cyl(Vector3(sx * 0.02 + fx, -1.2, 0.12), Vector3(sx * 0.02 + fx * 1.6, -1.52, 0.2), 0.014, 0.003, 4, Color(1.4, 1.4, 1.3, 1))
-	_part(n, b, "creature")
+	_part(n, M["arm%d" % int(sx)], "creature")
 	return n
 
 
-func _make_leg(sx: float) -> Node3D:
+func _make_leg(sx: float, M: Dictionary) -> Node3D:
 	var n := Node3D.new()
 	n.position = Vector3(sx * 0.13, 0.95, 0.0)
 	add_child(n)
-	var b := MB.new(rng.randi())
-	b.add_cyl(Vector3.ZERO, Vector3(0, -0.5, -0.12), 0.08, 0.055, 6, Color(1, 1, 1, 1))
-	b.add_cyl(Vector3(0, -0.5, -0.12), Vector3(0, -0.93, 0.06), 0.05, 0.03, 5, Color(1, 1, 1, 1))
-	b.add_box(Vector3(0, -0.95, 0.14), Vector3(0.08, 0.04, 0.24), Basis.IDENTITY, Color(1.2, 1.2, 1.2, 1))
-	_part(n, b, "creature")
+	_part(n, M["leg%d" % int(sx)], "creature")
 	return n
 
 

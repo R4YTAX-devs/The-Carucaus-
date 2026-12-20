@@ -31,6 +31,7 @@ var fire_pos := Vector3(0, 0, 6)
 var cabin_lamp: OmniLight3D
 var chimney_top := Vector3.ZERO
 var blood_mats: Array = []
+var snow_blockers: Array = []  # [Transform3D, Vector3 size] boxes the snowfall must not enter (roofed buildings)
 
 
 func _ready() -> void:
@@ -128,7 +129,8 @@ func make_environment() -> void:
 	sky_mat.set_shader_parameter("clouds", GFX.clouds())
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
-	sky.radiance_size = Sky.RADIANCE_SIZE_64
+	sky.radiance_size = Sky.RADIANCE_SIZE_32
+	sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL
 	env = Environment.new()
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
@@ -147,7 +149,7 @@ func make_environment() -> void:
 	env.fog_aerial_perspective = 0.35
 	env.fog_height = 2.0
 	env.fog_height_density = 0.06
-	env.glow_enabled = true
+	env.glow_enabled = quality >= 2  # glow is a heavy full-screen pass on phones
 	env.glow_intensity = 0.55
 	env.glow_strength = 0.9
 	env.glow_bloom = 0.06
@@ -172,10 +174,10 @@ func make_environment() -> void:
 	sun.shadow_enabled = true
 	sun.shadow_bias = 0.04
 	sun.shadow_normal_bias = 1.2
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	sun.directional_shadow_max_distance = 80.0 if quality < 2 else 110.0
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if quality == 0 else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun.directional_shadow_max_distance = [42.0, 58.0, 90.0][quality]
 	sun.directional_shadow_split_1 = 0.22
-	sun.light_angular_distance = 0.6
+	sun.light_angular_distance = 0.6 if quality >= 2 else 0.0
 	add_child(sun)
 	sky_mat.set_shader_parameter("moon_dir", Basis.from_euler(sun.rotation).z)
 
@@ -1503,7 +1505,8 @@ func build_campfire() -> void:
 	fire_light.light_color = Color(1.0, 0.52, 0.2)
 	fire_light.omni_range = 26.0
 	fire_light.omni_attenuation = 1.3
-	fire_light.shadow_enabled = true
+	fire_light.shadow_enabled = quality >= 2  # omni shadows re-draw the whole village every frame
+	fire_light.omni_shadow_mode = OmniLight3D.SHADOW_DUAL_PARABOLOID
 	fire_light.shadow_bias = 0.05
 	root.add_child(fire_light)
 
@@ -1562,10 +1565,13 @@ func build_all() -> void:
 	var ground0 := Vector3(0, hgt(0, 0), 0)
 	build_house(Transform3D(Basis(), ground0), 8.0, 6.0, 3.0, {"cabin": true, "roof": "full", "decay": 0.0})
 	add_chimney_smoke()
+	snow_blockers.append([Transform3D(Basis(), Vector3(0, 1.6, 0)), Vector3(8.3, 3.3, 6.3)])
 	await _step("Abandoning the village...")
 	for hs in houses:
 		var p: Vector2 = hs["pos"]
 		build_house(Transform3D(Basis(Vector3.UP, hs["yaw"]), Vector3(p.x, hgt(p.x, p.y), p.y)), hs["w"], hs["d"], hs["h"], hs)
+		if hs["roof"] == "full":
+			snow_blockers.append([Transform3D(Basis(Vector3.UP, hs["yaw"]), Vector3(p.x, hgt(p.x, p.y) + float(hs["h"]) * 0.5, p.y)), Vector3(float(hs["w"]) - 0.3, float(hs["h"]), float(hs["d"]) - 0.3)])
 	add_window_glow(Vector3(17, hgt(17, 41) + 1.8, 41), 1.0)
 	build_shed(Transform3D(Basis(Vector3.UP, -PI * 0.5), Vector3(6.4, hgt(6.4, 24), 24)), 7.0, 3.2)
 	build_fence([Vector2(-4.8, 10), Vector2(-4.4, 18), Vector2(-4.0, 26), Vector2(-5.0, 34), Vector2(-6.2, 42)], 0.3)

@@ -44,7 +44,6 @@ void fragment() {
 	float a1 = texture(noise_a, p * 0.0125).r;
 	float a2 = texture(noise_a, p * 0.047 + 11.3).r;
 	float a3 = texture(noise_b, p * 0.085).r;
-	float a4 = texture(noise_b, p * 0.33 + 4.7).r;
 	float dirt = COLOR.r;
 	float slope = 1.0 - clamp(wnrm.y, 0.0, 1.0);
 	float rockm = smoothstep(0.30, 0.55, slope + (a2 - 0.5) * 0.3);
@@ -52,11 +51,11 @@ void fragment() {
 	rockm = clamp(rockm - alt * 0.45 * (1.0 - smoothstep(0.5, 0.75, slope)), 0.0, 1.0);
 	float dm = smoothstep(0.30, 0.62, dirt + (a3 - 0.5) * 0.55);
 	vec3 snow = mix(shade_col, snow_col, smoothstep(0.22, 0.78, a1 * 0.6 + a2 * 0.4));
-	snow *= 0.86 + 0.24 * a3 + 0.08 * a4;
+	snow *= 0.88 + 0.26 * a3;
 	vec3 alb = mix(snow, dirt_col * (0.55 + 1.0 * a3) , dm * 0.94);
-	alb = mix(alb, rock_col * (0.5 + 1.1 * a2) * (0.7 + 0.6 * a4), rockm);
+	alb = mix(alb, rock_col * (0.5 + 1.1 * a2) * (0.75 + 0.5 * a3), rockm);
 	ALBEDO = alb;
-	float h = a2 * 0.5 + a3 * 0.38 + a4 * 0.12;
+	float h = a2 * 0.55 + a3 * 0.45;
 	float fade = 1.0 - smoothstep(25.0, 110.0, dist);
 	vec3 n = bump_normal(normalize(wnrm), wpos, h, bump * fade);
 	NORMAL = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
@@ -188,59 +187,133 @@ void fragment() {
 }
 """
 
-# ---------------------------------------------------------------- sky (overcast twilight, moon behind clouds, dawn glow)
+# ---------------------------------------------------------------- sky (moonlit snowstorm: layered clouds with silver edges, stars in the gaps, hazy moon)
 const SKY := """
 shader_type sky;
 uniform sampler2D clouds : repeat_enable, filter_linear_mipmap;
-uniform vec3 top_col : source_color = vec3(0.04, 0.055, 0.095);
-uniform vec3 mid_col : source_color = vec3(0.13, 0.17, 0.25);
-uniform vec3 hor_col : source_color = vec3(0.28, 0.34, 0.43);
 uniform vec3 moon_dir = vec3(0.35, 0.42, 0.83);
 uniform float dawn = 0.0;
-uniform float storm = 0.0;
-float hash(vec2 p) {
-	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-	p3 += dot(p3, p3.yzx + 33.33);
-	return fract((p3.x + p3.y) * p3.z);
+uniform float storm = 0.5;
+float hash13(vec3 p) {
+	p = fract(p * 0.1031);
+	p += dot(p, p.zyx + 31.32);
+	return fract((p.x + p.y) * p.z);
 }
 void sky() {
 	vec3 d = normalize(EYEDIR);
 	float h = d.y;
-	vec3 top = mix(top_col, vec3(0.18, 0.27, 0.42), dawn);
-	vec3 mid = mix(mid_col, vec3(0.42, 0.48, 0.58), dawn);
-	vec3 hor = mix(hor_col, vec3(0.78, 0.60, 0.52), dawn * dawn);
 	float up = clamp(h, 0.0, 1.0);
-	vec3 col = mix(hor, mid, smoothstep(0.0, 0.32, up));
-	col = mix(col, top, smoothstep(0.2, 0.95, up));
-	float cov = 0.0;
-	if (h > -0.03) {
-		vec2 p = d.xz / (max(h, 0.0) + 0.3);
-		vec2 w = vec2(TIME * 0.006, TIME * 0.0025);
-		float c = texture(clouds, p * 0.2 + w).r * 0.55 + texture(clouds, p * 0.5 + w * 2.0 + 3.1).r * 0.3 + texture(clouds, p * 1.3 + w * 4.0).r * 0.15;
-		cov = smoothstep(0.36 - storm * 0.1, 0.74, c) * smoothstep(-0.03, 0.2, h);
-		vec3 ccol = mix(col * 0.5, hor * 1.1, smoothstep(0.3, 0.9, c));
-		ccol = mix(ccol, mid * 1.4, 0.25);
-		col = mix(col, ccol, cov * 0.9);
+	float night = 1.0 - dawn;
+	vec3 zen = mix(vec3(0.010, 0.017, 0.042), vec3(0.14, 0.22, 0.36), dawn);
+	vec3 mid = mix(vec3(0.045, 0.070, 0.125), vec3(0.36, 0.43, 0.55), dawn);
+	vec3 hor = mix(vec3(0.150, 0.195, 0.270), vec3(0.82, 0.64, 0.54), dawn * dawn);
+	vec3 col = mix(hor, mid, smoothstep(0.0, 0.30, up));
+	col = mix(col, zen, smoothstep(0.18, 0.95, up));
+	vec3 md = normalize(moon_dir);
+	float mdot = max(dot(d, md), 0.0);
+	col += vec3(0.30, 0.40, 0.62) * (pow(mdot, 6.0) * 0.07 + pow(mdot, 28.0) * 0.12) * night;
+	if (!AT_CUBEMAP_PASS) {
+		float cov = 0.0;
+		float dens = 0.0;
+		if (h > -0.04) {
+			vec2 p = d.xz / (max(h, 0.0) + 0.22);
+			vec2 w = vec2(TIME * 0.0045, TIME * 0.0018);
+			float c1 = texture(clouds, p * 0.14 + w).r;
+			float c2 = texture(clouds, p * 0.38 + w * 1.8 + 3.1).r;
+			float c3 = texture(clouds, p * 0.95 + w * 3.2 + 7.7).r;
+			float c = c1 * 0.52 + c2 * 0.32 + c3 * 0.16;
+			c = clamp((c - 0.5) * 2.1 + 0.5, 0.0, 1.0);
+			vec2 toward = normalize(md.xz + vec2(0.0001));
+			float c1m = texture(clouds, (p + toward * 0.12) * 0.14 + w).r;
+			float lit = clamp((c1 - c1m) * 4.0 + 0.5, 0.0, 1.0);
+			dens = smoothstep(0.30 - storm * 0.08, 0.78, c);
+			cov = dens * smoothstep(-0.02, 0.16, h);
+			vec3 dark = mix(vec3(0.020, 0.030, 0.052), vec3(0.30, 0.30, 0.36), dawn);
+			vec3 silver = mix(vec3(0.20, 0.26, 0.38), vec3(0.95, 0.72, 0.58), dawn);
+			float edge = (1.0 - dens) * 0.8 + 0.2;
+			float k = clamp(lit * (0.25 + 0.75 * edge) * (0.35 + 0.65 * mdot * mdot * night + dawn), 0.0, 1.0);
+			vec3 ccol = mix(dark, silver, k);
+			ccol = mix(ccol, hor * 0.9, 0.25 * (1.0 - up));
+			ccol += vec3(0.45, 0.55, 0.80) * pow(mdot, 16.0) * 0.30 * (1.0 - dens * 0.6) * night;
+			col = mix(col, ccol, cov * 0.94);
+		}
+		float starvis = night * smoothstep(0.02, 0.25, h) * (1.0 - cov);
+		if (starvis > 0.01) {
+			vec3 sp = d * 110.0;
+			vec3 cell = floor(sp);
+			vec3 f = fract(sp) - 0.5;
+			float r = hash13(cell);
+			if (r > 0.975) {
+				vec3 o = vec3(hash13(cell + 1.7), hash13(cell + 5.3), hash13(cell + 9.1)) - 0.5;
+				float dd = length(f - o * 0.7);
+				float st = smoothstep(0.17, 0.0, dd) * (0.35 + 0.65 * fract(r * 71.0));
+				st *= 0.75 + 0.25 * sin(TIME * (2.0 + r * 3.0) + r * 40.0);
+				col += vec3(0.8, 0.88, 1.0) * st * 1.3 * starvis;
+			}
+		}
+		float disc = smoothstep(0.99975, 0.99985, mdot);
+		col += vec3(0.78, 0.86, 1.0) * disc * 3.0 * (1.0 - cov * 0.88) * night;
+		col += vec3(0.50, 0.62, 0.90) * pow(mdot, 400.0) * 0.5 * night * (1.0 - cov * 0.6);
 	}
-	float md = max(dot(d, normalize(moon_dir)), 0.0);
-	float moon = pow(md, 900.0) * 3.0 + pow(md, 60.0) * 0.18 + pow(md, 6.0) * 0.06;
-	col += vec3(0.62, 0.72, 1.0) * moon * (1.0 - cov * 0.8) * (1.0 - dawn);
 	if (h < 0.0) {
-		col = mix(col, hor, smoothstep(0.0, -0.08, h));
+		col = mix(col, hor * 0.9, smoothstep(0.0, -0.08, h));
 	}
 	COLOR = col;
 }
 """
 
-# ---------------------------------------------------------------- screen post-process (grade, vignette, grain, frost, damage)
+# ---------------------------------------------------------------- snowflakes (billboarded, soft, never smaller than ~1.5 px, lit by the fire)
+const SNOW := """
+shader_type spatial;
+render_mode unshaded, blend_mix, depth_draw_never, cull_disabled;
+uniform sampler2D flake_tex : filter_linear_mipmap, repeat_disable;
+uniform vec3 tint : source_color = vec3(0.80, 0.86, 1.0);
+uniform float base_size = 0.03;
+uniform float alpha = 0.85;
+uniform float min_px = 0.0032;
+uniform float flutter = 0.14;
+uniform float fade_near = 0.35;
+uniform float fade_far0 = 14.0;
+uniform float fade_far1 = 24.0;
+uniform vec3 fire_pos = vec3(0.0, 0.0, 6.0);
+uniform float fire_k = 1.0;
+varying float v_a;
+varying vec3 v_tint;
+void vertex() {
+	float r = fract(sin(float(INSTANCE_ID) * 12.9898) * 43758.5453);
+	float r2 = fract(r * 17.317);
+	vec3 wp = MODEL_MATRIX[3].xyz;
+	float pscale = length(MODEL_MATRIX[0].xyz);
+	float t = TIME * (0.7 + r * 0.9);
+	wp += vec3(sin(t * 1.3 + r * 40.0), sin(t * 0.9 + r2 * 30.0) * 0.35, cos(t * 1.1 + r2 * 50.0)) * flutter * (0.3 + r2);
+	vec3 cam = INV_VIEW_MATRIX[3].xyz;
+	float dist = length(wp - cam);
+	float wsize = base_size * pscale;
+	float want = max(wsize, dist * min_px);
+	float life = INSTANCE_CUSTOM.y;
+	float fade = smoothstep(0.0, 0.07, life) * (1.0 - smoothstep(0.9, 1.0, life));
+	float energy = clamp((wsize * wsize) / (want * want), 0.14, 1.0);
+	v_a = alpha * energy * fade * smoothstep(fade_near * 0.5, fade_near * 2.2, dist) * (1.0 - smoothstep(fade_far0, fade_far1, dist));
+	float fd = length(wp - fire_pos);
+	float glow = exp(-fd / 7.5) * fire_k;
+	v_tint = mix(tint, vec3(1.0, 0.62, 0.30), clamp(glow * 0.9, 0.0, 0.85)) * (1.0 + glow * 2.6);
+	MODELVIEW_MATRIX = VIEW_MATRIX * mat4(INV_VIEW_MATRIX[0], INV_VIEW_MATRIX[1], INV_VIEW_MATRIX[2], vec4(wp, 1.0));
+	VERTEX *= want;
+}
+void fragment() {
+	float a = texture(flake_tex, UV).a * v_a;
+	ALBEDO = v_tint;
+	ALPHA = a;
+}
+"""
+
+# ---------------------------------------------------------------- screen overlay (vignette, frost, damage, fade). Reads no screen texture, so it is cheap on phones.
 const POST := """
 shader_type canvas_item;
-uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap;
 uniform float cold = 0.0;
 uniform float hurt = 0.0;
 uniform float fade = 0.0;
-uniform float grain = 0.028;
-uniform float vig = 0.55;
+uniform float vig = 0.5;
 float hash(vec2 p) {
 	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
 	p3 += dot(p3, p3.yzx + 33.33);
@@ -250,36 +323,29 @@ float vnoise(vec2 p) {
 	vec2 i = floor(p);
 	vec2 f = fract(p);
 	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+	return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+vec4 over(vec4 top, vec4 bot) {
+	float a = top.a + bot.a * (1.0 - top.a);
+	vec3 c = (top.rgb * top.a + bot.rgb * bot.a * (1.0 - top.a)) / max(a, 0.0001);
+	return vec4(c, a);
 }
 void fragment() {
-	vec2 uv = SCREEN_UV;
+	vec2 uv = UV;
 	vec2 c = uv - 0.5;
 	c.x *= 1.35;
 	float r = length(c);
-	float ca = 0.0012 + r * 0.0035 + cold * 0.002 + hurt * 0.004;
-	vec3 col;
-	col.r = texture(screen_tex, uv + (uv - 0.5) * ca).r;
-	col.g = texture(screen_tex, uv).g;
-	col.b = texture(screen_tex, uv - (uv - 0.5) * ca).b;
-	float lum = dot(col, vec3(0.299, 0.587, 0.114));
-	col *= mix(vec3(0.92, 0.98, 1.08), vec3(1.07, 1.0, 0.93), smoothstep(0.18, 0.7, lum));
-	float v = 1.0 - smoothstep(0.28, 0.95, r);
-	col *= mix(1.0, v, vig);
-	// frost creeping in from the edges when freezing
+	vec4 o = vec4(0.0, 0.0, 0.0, smoothstep(0.30, 0.98, r) * vig);
 	if (cold > 0.01) {
-		float n = vnoise(uv * vec2(14.0, 8.0)) * 0.55 + vnoise(uv * vec2(40.0, 22.0)) * 0.3 + vnoise(uv * 110.0) * 0.15;
+		float n = vnoise(uv * vec2(14.0, 8.0)) * 0.65 + vnoise(uv * vec2(42.0, 24.0)) * 0.35;
 		float edge = smoothstep(0.18, 0.75, r + (n - 0.5) * 0.35 - cold * 0.28);
-		col = mix(col, vec3(0.72, 0.84, 0.96) * (0.55 + 0.6 * n), clamp(edge * cold * 0.95, 0.0, 0.9));
+		o = over(vec4(vec3(0.72, 0.84, 0.96) * (0.55 + 0.6 * n), clamp(edge * cold * 0.95, 0.0, 0.9)), o);
 	}
 	if (hurt > 0.01) {
-		float e = smoothstep(0.15, 0.85, r);
-		col = mix(col, vec3(0.5, 0.02, 0.02), e * hurt * 0.85);
-		col *= 1.0 - hurt * 0.15;
+		o = over(vec4(0.5, 0.02, 0.02, smoothstep(0.15, 0.85, r) * hurt * 0.85 + hurt * 0.1), o);
 	}
-	col += (hash(uv * vec2(1280.0, 720.0) + fract(TIME) * 91.7) - 0.5) * grain;
-	col = mix(col, vec3(0.0), fade);
-	COLOR = vec4(col, 1.0);
+	o = over(vec4(0.0, 0.0, 0.0, fade), o);
+	COLOR = o;
 }
 """
 
